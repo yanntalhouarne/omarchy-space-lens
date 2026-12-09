@@ -18,6 +18,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 from pathlib import Path
@@ -134,7 +135,18 @@ def runtime_cache_dir() -> str:
         base = os.path.join(cache_root(), "space-lens")
     else:
         base = os.path.join(base, "space-lens")
-    os.makedirs(base, mode=0o700, exist_ok=True)
+    uid = os.getuid()
+    try:
+        st = os.lstat(base)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
+            return ""
+    except FileNotFoundError:
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        st = os.lstat(base)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
+            return ""
+    except OSError:
+        return ""
     try:
         os.chmod(base, 0o700)
     except OSError:
@@ -376,14 +388,21 @@ def dir_size_fast(root_path: str, deadline: float, seen_inodes: set[tuple[int, i
 
 
 def scan_cache_path(target: str) -> str:
+    cdir = runtime_cache_dir()
+    if not cdir:
+        return ""
     digest = hashlib.sha256(target.encode("utf-8", errors="replace")).hexdigest()[:24]
-    return os.path.join(runtime_cache_dir(), f"scan-{digest}.json")
+    return os.path.join(cdir, f"scan-{digest}.json")
 
 
 def clear_scan_caches() -> None:
     try:
         cdir = runtime_cache_dir()
+        if not cdir:
+            return
         for entry in os.scandir(cdir):
+            if entry.is_symlink():
+                continue
             if entry.name.startswith("scan-") and entry.name.endswith(".json"):
                 try:
                     os.unlink(entry.path)
@@ -405,15 +424,16 @@ def cmd_scan(raw_path: str, timeout_sec: float = 10.0, force: bool = False) -> d
         return {"ok": False, "error": "Directory does not exist"}
 
     cpath = scan_cache_path(real)
-    if not force:
+    if not force and cpath:
         try:
-            st = os.stat(cpath)
-            if time.time() - st.st_mtime <= CACHE_TTL_SEC:
-                with open(cpath, "r", encoding="utf-8") as f:
+            fd = os.open(cpath, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd, "r", encoding="utf-8") as f:
+                st = os.fstat(f.fileno())
+                if stat.S_ISREG(st.st_mode) and time.time() - st.st_mtime <= CACHE_TTL_SEC:
                     cached = json.load(f)
-                if isinstance(cached, dict) and cached.get("ok") and cached.get("path") == real:
-                    cached["cached"] = True
-                    return cached
+                    if isinstance(cached, dict) and cached.get("ok") and cached.get("path") == real:
+                        cached["cached"] = True
+                        return cached
         except (OSError, ValueError):
             pass
 
@@ -522,14 +542,20 @@ def cmd_scan(raw_path: str, timeout_sec: float = 10.0, force: bool = False) -> d
         "items": items[:MAX_RESULT_ITEMS],
     }
 
-    if not capped:
+    if not capped and cpath:
+        tmp_path = ""
         try:
-            tmp_path = f"{cpath}.tmp.{os.getpid()}"
-            with open(tmp_path, "w", encoding="utf-8") as f:
+            fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(cpath), prefix=".scan-", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(result, f, ensure_ascii=False, separators=(",", ":"))
             os.replace(tmp_path, cpath)
+            tmp_path = ""
         except OSError:
-            pass
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
     return result
 
@@ -538,7 +564,11 @@ def parse_trashinfo(info_path: str) -> tuple[str, str]:
     orig = ""
     deleted = ""
     try:
-        with open(info_path, "r", encoding="utf-8", errors="replace") as f:
+        fd = os.open(info_path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                return "", ""
             for line in f:
                 line = line.strip()
                 if line.startswith("Path="):
@@ -1011,30 +1041,52 @@ def cmd_trash_move(raw_path: str) -> dict:
     else:
         # Standards-compliant freedesktop.org Trash fallback on the same filesystem
         tr_info = os.path.join(trash_root(), "info")
-        os.makedirs(tr_files, mode=0o700, exist_ok=True)
-        os.makedirs(tr_info, mode=0o700, exist_ok=True)
+        try:
+            os.makedirs(tr_files, mode=0o700, exist_ok=True)
+            os.makedirs(tr_info, mode=0o700, exist_ok=True)
+        except OSError as exc:
+            return {"ok": False, "action": "trash-move", "error": str(exc)[:220]}
+        safe_after, reason_after = verify_trash_dirs()
+        if not safe_after:
+            return {"ok": False, "action": "trash-move", "error": reason_after[:220]}
+
         base = os.path.basename(clean)
-        dest_name = base
-        counter = 1
-        while os.path.lexists(os.path.join(tr_files, dest_name)):
-            counter += 1
-            dest_name = f"{base}.{counter}"
         encoded_orig = urllib.parse.quote(clean, safe="/")
         ts = time.strftime("%Y-%m-%dT%H:%M:%S")
-        info_file = os.path.join(tr_info, dest_name + ".trashinfo")
+        info_file = ""
+        info_created = False
+        dest_file = ""
         try:
-            safe_after, reason_after = verify_trash_dirs()
-            if not safe_after:
-                return {"ok": False, "action": "trash-move", "error": reason_after[:220]}
-            fd = os.open(info_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            counter = 1
+            fd = -1
+            for _ in range(128):
+                dest_name = base if counter == 1 else f"{base}.{counter}"
+                counter += 1
+                cand_dest = os.path.join(tr_files, dest_name)
+                cand_info = os.path.join(tr_info, dest_name + ".trashinfo")
+                if os.path.lexists(cand_dest) or os.path.lexists(cand_info):
+                    continue
+                try:
+                    fd = os.open(cand_info, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                except FileExistsError:
+                    continue
+                info_file = cand_info
+                dest_file = cand_dest
+                info_created = True
+                break
+            if not info_created or fd < 0:
+                return {"ok": False, "action": "trash-move", "error": "Could not allocate unique Trash metadata entry"}
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(f"[Trash Info]\nPath={encoded_orig}\nDeletionDate={ts}\n")
-            shutil.move(clean, os.path.join(tr_files, dest_name))
+            if os.path.lexists(dest_file):
+                raise FileExistsError(f"Trash destination already exists: {os.path.basename(dest_file)}")
+            shutil.move(clean, dest_file)
         except OSError as exc:
-            try:
-                os.unlink(info_file)
-            except OSError:
-                pass
+            if info_created and info_file:
+                try:
+                    os.unlink(info_file)
+                except OSError:
+                    pass
             return {"ok": False, "action": "trash-move", "error": str(exc)[:220]}
 
     created_name = ""
@@ -1103,7 +1155,21 @@ def cmd_trash_restore(trash_name: str) -> dict:
     if os.path.lexists(clean_orig):
         return {"ok": False, "action": "trash-restore", "error": "Destination already exists"}
     try:
-        os.makedirs(os.path.dirname(clean_orig), exist_ok=True)
+        home = home_dir()
+        dest_parent = os.path.dirname(clean_orig)
+        ancestor = dest_parent
+        while ancestor and not os.path.lexists(ancestor):
+            parent_up = os.path.dirname(ancestor)
+            if parent_up == ancestor:
+                break
+            ancestor = parent_up
+        real_ancestor = os.path.realpath(ancestor) if ancestor else ""
+        if real_ancestor != home and not real_ancestor.startswith(home + "/"):
+            return {"ok": False, "action": "trash-restore", "error": "Refusing to restore through symlink outside home directory"}
+        os.makedirs(dest_parent, exist_ok=True)
+        real_parent = os.path.realpath(dest_parent)
+        if real_parent != home and not real_parent.startswith(home + "/"):
+            return {"ok": False, "action": "trash-restore", "error": "Refusing to restore through symlink outside home directory"}
         shutil.move(src, clean_orig)
         if os.path.lexists(info) and not os.path.islink(info):
             os.unlink(info)

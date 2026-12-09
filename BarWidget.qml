@@ -430,6 +430,27 @@ BarWidget {
     }
   }
 
+  Process {
+    id: copyPathProc
+    property string payload: ""
+    onStarted: {
+      if (stdinEnabled) {
+        write(payload)
+        payload = ""
+        stdinEnabled = false
+      }
+    }
+    onExited: function(code) {
+      payload = ""
+      stdinEnabled = false
+      if (code === 0) {
+        root._showToast(strings.t("toast.copied"), false, "", "")
+      } else {
+        root._showToast(strings.t("toast.error").arg("wl-copy"), true, "", "")
+      }
+    }
+  }
+
   // ===================== BAR APPEARANCE =====================
   WidgetButton {
     id: button
@@ -599,8 +620,11 @@ BarWidget {
     onCopyPathRequested: function(path) {
       var clean = Model.sanitizePath(path)
       if (!clean || root.demoMode) return
-      Quickshell.execDetached(["wl-copy", "--", clean])
-      root._showToast(strings.t("toast.copied"), false, "", "")
+      if (copyPathProc.running) copyPathProc.running = false
+      copyPathProc.payload = clean
+      copyPathProc.stdinEnabled = true
+      copyPathProc.command = ["wl-copy", "--type", "text/plain;charset=utf-8"]
+      copyPathProc.running = true
     }
     onTrashMoveRequested: function(path, label, bytes) {
       var clean = Model.sanitizePath(path)

@@ -243,6 +243,64 @@ class SpaceHelperTest(unittest.TestCase):
             self.assertIn("symlink", info_sym["error"].lower())
             self.assertTrue(precious.exists())
 
+    def test_trash_move_fallback_preserves_existing_trashinfo_and_restore_blocks_symlink_escape(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            xdg_data = home / ".local" / "share"
+            trash = xdg_data / "Trash"
+            files_dir = trash / "files"
+            info_dir = trash / "info"
+            dl = home / "Downloads"
+            outside = root / "outside"
+            empty_bin = root / "empty-bin"
+            for d in (files_dir, info_dir, dl, outside, empty_bin, root / "run"):
+                d.mkdir(parents=True)
+
+            env = {
+                "HOME": str(home),
+                "XDG_DATA_HOME": str(xdg_data),
+                "XDG_CACHE_HOME": str(home / ".cache"),
+                "XDG_RUNTIME_DIR": str(root / "run"),
+                "PATH": str(empty_bin),
+            }
+
+            # Pre-existing .trashinfo belonging to another move must never be removed or overwritten
+            existing_info = info_dir / "report.txt.trashinfo"
+            original_meta = "[Trash Info]\nPath=/other/report.txt\nDeletionDate=2026-01-01T00:00:00\n"
+            existing_info.write_text(original_meta)
+
+            cand = dl / "report.txt"
+            cand.write_text("new file")
+            _, mv = run_helper(["trash-move", str(cand)], env)
+            self.assertTrue(mv["ok"], mv)
+            self.assertEqual(existing_info.read_text(), original_meta, "existing .trashinfo preserved untouched")
+            self.assertEqual(mv["trashName"], "report.txt.2")
+            self.assertTrue((info_dir / "report.txt.2.trashinfo").exists())
+
+            # Restore through a parent symlink pointing outside HOME must be refused without creating dirs outside
+            link_out = home / "escape-link"
+            link_out.symlink_to(outside)
+            (files_dir / "evil.txt").write_text("payload")
+            (info_dir / "evil.txt.trashinfo").write_text(
+                f"[Trash Info]\nPath={link_out}/nested/evil.txt\nDeletionDate=2026-01-01T00:00:00\n"
+            )
+            _, bad_rst = run_helper(["trash-restore", "evil.txt"], env)
+            self.assertFalse(bad_rst["ok"])
+            self.assertFalse((outside / "nested").exists(), "must not create dirs outside HOME")
+            self.assertTrue((files_dir / "evil.txt").exists())
+
+            # Exhausting unique .trashinfo slots must fail WITHOUT deleting any pre-existing .trashinfo
+            for i in range(1, 130):
+                nm = "busy.txt" if i == 1 else f"busy.txt.{i}"
+                (info_dir / f"{nm}.trashinfo").write_text(f"owner-{i}\n")
+            busy = dl / "busy.txt"
+            busy.write_text("busy")
+            _, exh = run_helper(["trash-move", str(busy)], env)
+            self.assertFalse(exh["ok"])
+            self.assertEqual((info_dir / "busy.txt.trashinfo").read_text(), "owner-1\n")
+            self.assertTrue(busy.exists())
+
     def test_drive_actions_reject_invalid_and_system_devices(self) -> None:
         for bad in ["; rm -rf /", "/etc/passwd", "/dev/../etc/shadow", "/dev/mapper/root"]:
             _, out = run_helper(["drive-eject", bad])

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.yanntalhouarne.space-lens",
   "name": "Space Lens",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "Yann Talhouarne",
   "license": "MIT",
   "description": "Visual disk treemap, safe user-space cleaner, and removable drive eject in the Omarchy bar",
