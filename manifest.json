@@ -1,0 +1,116 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.yanntalhouarne.space-lens",
+  "name": "Space Lens",
+  "version": "1.0.0",
+  "author": "Yann Talhouarne",
+  "license": "MIT",
+  "description": "Visual disk treemap, safe user-space cleaner, and removable drive eject in the Omarchy bar",
+  "homepage": "https://github.com/yanntalhouarne/omarchy-space-lens",
+  "repository": "https://github.com/yanntalhouarne/omarchy-space-lens",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Space Lens",
+    "description": "Interactive disk treemap, safe cleanup, Trash restore, and USB drive eject",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  },
+  "settings": {
+    "defaults": {
+      "barDisplay": "free",
+      "showBarMeter": true,
+      "showRemovableBadge": true,
+      "warnPercent": 80,
+      "urgentPercent": 92,
+      "scanRoot": "",
+      "minLargeFileMB": 100,
+      "pollIntervalSec": 60,
+      "notifyOnAction": true
+    },
+    "schema": [
+      {
+        "key": "barDisplay",
+        "type": "enum",
+        "label": "Bar readout",
+        "description": "What Space Lens displays next to the drive icon on the status bar.",
+        "defaultValue": "free",
+        "options": [
+          { "value": "free", "label": "Free space (e.g. 142G)" },
+          { "value": "usedPct", "label": "Used percent (e.g. 44%)" },
+          { "value": "used", "label": "Used space (e.g. 112G)" },
+          { "value": "icon", "label": "Icon only" }
+        ]
+      },
+      {
+        "key": "showBarMeter",
+        "type": "boolean",
+        "label": "Show bar usage meter",
+        "description": "Draw a slim capacity indicator bar under the Space Lens readout.",
+        "defaultValue": true
+      },
+      {
+        "key": "showRemovableBadge",
+        "type": "boolean",
+        "label": "Show USB badge",
+        "description": "Show a compact removable-drive badge when a USB stick or SD card is connected.",
+        "defaultValue": true
+      },
+      {
+        "key": "warnPercent",
+        "type": "integer",
+        "label": "Warning threshold (%)",
+        "description": "Tint the usage meter with the theme warning color at or above this usage percent.",
+        "defaultValue": 80,
+        "min": 50,
+        "max": 95
+      },
+      {
+        "key": "urgentPercent",
+        "type": "integer",
+        "label": "Urgent threshold (%)",
+        "description": "Highlight the bar widget in the urgent color at or above this usage percent.",
+        "defaultValue": 92,
+        "min": 60,
+        "max": 99
+      },
+      {
+        "key": "scanRoot",
+        "type": "string",
+        "label": "Default scan folder",
+        "description": "Optional starting folder for the treemap. Leave empty to start in your home directory.",
+        "defaultValue": ""
+      },
+      {
+        "key": "minLargeFileMB",
+        "type": "integer",
+        "label": "Large file threshold (MB)",
+        "description": "Minimum file size listed under Large Files in the Reclaim tab.",
+        "defaultValue": 100,
+        "min": 10,
+        "max": 10240
+      },
+      {
+        "key": "pollIntervalSec",
+        "type": "integer",
+        "label": "Summary refresh (seconds)",
+        "description": "Interval for lightweight free-space polling on the bar. Heavy treemap and cleanup scans only run when you open the panel.",
+        "defaultValue": 60,
+        "min": 10,
+        "max": 600
+      },
+      {
+        "key": "notifyOnAction",
+        "type": "boolean",
+        "label": "Show notifications",
+        "description": "Send a desktop notification when moving items to Trash, restoring, or ejecting a drive.",
+        "defaultValue": true
+      }
+    ]
+  }
+}
