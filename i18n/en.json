@@ -22,6 +22,8 @@
   "action.terminal": "Terminal",
   "action.copyPath": "Copy path",
   "action.trash": "Trash",
+  "action.confirmTrash": "Move %1 (%2) to Trash?",
+  "action.moveToTrash": "Move to Trash",
   "action.restore": "Restore",
   "action.emptyTrash": "Empty Trash",
   "action.confirmEmpty": "Permanently delete all items in Trash?",

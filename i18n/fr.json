@@ -24,6 +24,8 @@
   "action.terminal": "Terminal",
   "action.copyPath": "Copier chemin",
   "action.trash": "Corbeille",
+  "action.confirmTrash": "Mettre %1 (%2) à la corbeille ?",
+  "action.moveToTrash": "Mettre à la corbeille",
   "action.restore": "Restaurer",
   "action.emptyTrash": "Vider la corbeille",
   "action.confirmEmpty": "Supprimer définitivement tout le contenu de la corbeille ?",

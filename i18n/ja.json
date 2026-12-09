@@ -20,6 +20,8 @@
   "action.terminal": "端末",
   "action.copyPath": "パスをコピー",
   "action.trash": "ゴミ箱へ",
+  "action.confirmTrash": "%1（%2）をゴミ箱に移動しますか？",
+  "action.moveToTrash": "ゴミ箱に移動",
   "action.restore": "元に戻す",
   "action.emptyTrash": "ゴミ箱を空にする",
   "action.confirmEmpty": "ゴミ箱内のすべての項目を完全に削除しますか？",

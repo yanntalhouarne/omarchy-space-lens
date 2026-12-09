@@ -24,6 +24,8 @@
   "action.terminal": "Terminal",
   "action.copyPath": "Copiar ruta",
   "action.trash": "Papelera",
+  "action.confirmTrash": "¿Mover %1 (%2) a la papelera?",
+  "action.moveToTrash": "Mover a papelera",
   "action.restore": "Restaurar",
   "action.emptyTrash": "Vaciar papelera",
   "action.confirmEmpty": "¿Eliminar permanentemente todo en la papelera?",

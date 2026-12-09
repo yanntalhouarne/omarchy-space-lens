@@ -44,6 +44,7 @@ Item {
 
   property string highlightedItemId: ""
   property var actionItem: null
+  property var pendingTrashItem: null
   property bool showAllItems: false
   property bool confirmEmptyTrash: false
   property var expandedGroups: ({ trash: true, artifacts: true, caches: false, large: false })
@@ -70,6 +71,7 @@ Item {
       keySink.forceActiveFocus()
     } else {
       actionItem = null
+      pendingTrashItem = null
       confirmEmptyTrash = false
       highlightedItemId = ""
     }
@@ -77,14 +79,30 @@ Item {
 
   onCurrentPathChanged: {
     actionItem = null
+    pendingTrashItem = null
     showAllItems = false
     highlightedItemId = ""
   }
 
   onActiveTabChanged: {
     actionItem = null
+    pendingTrashItem = null
     confirmEmptyTrash = false
     highlightedItemId = ""
+  }
+
+  function _requestTrashConfirm(item) {
+    if (!item || !item.path) return
+    confirmEmptyTrash = false
+    actionItem = null
+    pendingTrashItem = { path: item.path, name: item.name || "", bytes: item.bytes || 0, id: item.id || item.path }
+  }
+
+  function _confirmPendingTrash() {
+    if (!pendingTrashItem) return
+    var t = pendingTrashItem
+    pendingTrashItem = null
+    trashMoveRequested(t.path, t.name, t.bytes)
   }
 
   function _numFmt(val, dec) {
@@ -222,7 +240,9 @@ Item {
 
     Keys.onPressed: function(event) {
       if (event.key === Qt.Key_Escape) {
-        if (popup.confirmEmptyTrash) {
+        if (popup.pendingTrashItem) {
+          popup.pendingTrashItem = null
+        } else if (popup.confirmEmptyTrash) {
           popup.confirmEmptyTrash = false
         } else if (popup.actionItem) {
           popup.actionItem = null
@@ -677,6 +697,7 @@ Item {
             popup.highlightedItemId = itemId
           }
           onTileActivated: function(tile) {
+            popup.pendingTrashItem = null
             if (tile.isDir && tile.path) {
               popup.navigateRequested(tile.path)
             } else if (tile.path) {
@@ -684,6 +705,7 @@ Item {
             }
           }
           onTileContextRequested: function(tile) {
+            popup.pendingTrashItem = null
             popup.actionItem = (popup.actionItem && popup.actionItem.id === tile.id) ? null : tile
           }
           onOtherActivated: {
@@ -776,12 +798,7 @@ Item {
               verticalPadding: Style.space(3)
               foreground: Commons.Color.urgent
               accent: Commons.Color.urgent
-              onClicked: {
-                if (!popup.actionItem) return
-                var t = popup.actionItem
-                popup.actionItem = null
-                popup.trashMoveRequested(t.path, t.name, t.bytes)
-              }
+              onClicked: popup._requestTrashConfirm(popup.actionItem)
             }
 
             PlainText {
@@ -799,6 +816,57 @@ Item {
               verticalPadding: Style.space(3)
               foreground: Commons.Color.muted
               onClicked: popup.actionItem = null
+            }
+          }
+        }
+
+        // Inline 2-click confirmation strip before moving a file or folder to Trash
+        Rectangle {
+          width: parent.width
+          visible: popup.pendingTrashItem !== null
+          radius: popup._cardRadius()
+          color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.14)
+          border.width: Style.spacing.hairline
+          border.color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.55)
+          implicitHeight: visible ? Style.space(36) : 0
+
+          RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: Style.space(10)
+            anchors.rightMargin: Style.space(8)
+            spacing: Style.space(6)
+
+            PlainText {
+              text: popup.pendingTrashItem
+                ? ("󰩹 " + strings.t("action.confirmTrash")
+                    .arg(popup.pendingTrashItem.name)
+                    .arg(Model.formatBytes(popup.pendingTrashItem.bytes, popup._numFmt)))
+                : ""
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              Layout.fillWidth: true
+              elide: Text.ElideMiddle
+            }
+            Button {
+              text: strings.t("action.cancel")
+              fontSize: Style.font.caption
+              horizontalPadding: Style.space(8)
+              verticalPadding: Style.space(3)
+              foreground: Commons.Color.popups.text
+              onClicked: popup.pendingTrashItem = null
+            }
+            Button {
+              text: strings.t("action.moveToTrash")
+              iconText: "󰩹"
+              fontSize: Style.font.caption
+              iconSize: Style.font.caption
+              horizontalPadding: Style.space(8)
+              verticalPadding: Style.space(3)
+              selected: true
+              foreground: Commons.Color.urgent
+              accent: Commons.Color.urgent
+              onClicked: popup._confirmPendingTrash()
             }
           }
         }
@@ -829,28 +897,42 @@ Item {
                 readonly property real share: (popup.scanData && popup.scanData.totalBytes > 0)
                   ? (modelData.bytes / popup.scanData.totalBytes)
                   : 0
-                readonly property bool isHot: rowMouse.containsMouse || popup.highlightedItemId === modelData.id
+                readonly property bool isPendingTrash: popup.pendingTrashItem !== null && popup.pendingTrashItem.path === modelData.path
+                readonly property bool rowHovered: rowHover.hovered || openBtn.hot || copyBtn.hot || trashBtn.hot
+                readonly property bool isHot: rowHovered || isPendingTrash || popup.highlightedItemId === modelData.id
                 readonly property bool canTrash: !Model.isProtectedPath(modelData.path, popup.homeDir)
                 readonly property int colorSlot: index < 15 ? (index % 7) : 7
+
+                onRowHoveredChanged: {
+                  if (rowHovered) popup.highlightedItemId = modelData.id
+                  else if (popup.highlightedItemId === modelData.id) popup.highlightedItemId = ""
+                }
 
                 width: breakdownCol.width
                 height: Style.space(27)
                 radius: Math.max(1, popup._cardRadius() - 1)
-                color: isHot
-                  ? Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.08)
-                  : "transparent"
+                color: isPendingTrash
+                  ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.14)
+                  : (isHot
+                    ? Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.08)
+                    : "transparent")
+                border.width: isPendingTrash ? Style.spacing.hairline : 0
+                border.color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.45)
 
                 Behavior on color { ColorAnimation { duration: Style.duration(90) } }
+
+                HoverHandler {
+                  id: rowHover
+                  acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
+                }
 
                 MouseArea {
                   id: rowMouse
                   anchors.fill: parent
-                  hoverEnabled: true
                   acceptedButtons: Qt.LeftButton | Qt.RightButton
                   cursorShape: modelData.isDir ? Qt.PointingHandCursor : Qt.ArrowCursor
-                  onEntered: popup.highlightedItemId = modelData.id
-                  onExited: if (popup.highlightedItemId === modelData.id) popup.highlightedItemId = ""
                   onClicked: function(mouse) {
+                    popup.pendingTrashItem = null
                     if (mouse.button === Qt.RightButton || !modelData.isDir) {
                       popup.actionItem = (popup.actionItem && popup.actionItem.id === modelData.id) ? null : modelData
                     } else {
@@ -893,58 +975,70 @@ Item {
                     Layout.alignment: Qt.AlignVCenter
                   }
 
-                  // Proportional mini bar (swaps neatly for quick hover icons when hovered)
-                  Rectangle {
-                    visible: !rowItem.isHot
-                    Layout.preferredWidth: Style.space(86)
-                    Layout.preferredHeight: Style.space(4)
+                  // Fixed-width slot so swapping mini bar <-> hover icons never reflows the row
+                  Item {
+                    Layout.preferredWidth: Style.space(90)
+                    Layout.preferredHeight: Style.space(22)
                     Layout.alignment: Qt.AlignVCenter
-                    radius: 2
-                    color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.10)
 
                     Rectangle {
+                      visible: !rowItem.isHot
                       anchors.left: parent.left
-                      anchors.top: parent.top
-                      anchors.bottom: parent.bottom
-                      width: Math.max(2, parent.width * Math.min(1, rowItem.share))
+                      anchors.right: parent.right
+                      anchors.verticalCenter: parent.verticalCenter
+                      height: Style.space(4)
                       radius: 2
-                      color: popup._slotSwatch(rowItem.colorSlot)
-                    }
-                  }
+                      color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.10)
 
-                  Row {
-                    visible: rowItem.isHot
-                    spacing: Style.space(2)
-                    Layout.alignment: Qt.AlignVCenter
+                      Rectangle {
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        width: Math.max(2, parent.width * Math.min(1, rowItem.share))
+                        radius: 2
+                        color: popup._slotSwatch(rowItem.colorSlot)
+                      }
+                    }
 
-                    Button {
-                      iconText: "󰏌"
-                      iconSize: Style.font.caption
-                      tooltipText: Model.neutralizeInline(strings.t("action.open"), 40)
-                      horizontalPadding: Style.space(5)
-                      verticalPadding: Style.space(2)
-                      foreground: Commons.Color.popups.text
-                      onClicked: popup.openPathRequested(modelData.path)
-                    }
-                    Button {
-                      iconText: "󰆏"
-                      iconSize: Style.font.caption
-                      tooltipText: Model.neutralizeInline(strings.t("action.copyPath"), 40)
-                      horizontalPadding: Style.space(5)
-                      verticalPadding: Style.space(2)
-                      foreground: Commons.Color.popups.text
-                      onClicked: popup.copyPathRequested(modelData.path)
-                    }
-                    Button {
-                      visible: rowItem.canTrash
-                      iconText: "󰩹"
-                      iconSize: Style.font.caption
-                      tooltipText: Model.neutralizeInline(strings.t("action.trash"), 40)
-                      horizontalPadding: Style.space(5)
-                      verticalPadding: Style.space(2)
-                      foreground: Commons.Color.urgent
-                      accent: Commons.Color.urgent
-                      onClicked: popup.trashMoveRequested(modelData.path, modelData.name, modelData.bytes)
+                    Row {
+                      id: rowActions
+                      visible: rowItem.isHot
+                      anchors.right: parent.right
+                      anchors.verticalCenter: parent.verticalCenter
+                      spacing: Style.space(2)
+
+                      Button {
+                        id: openBtn
+                        iconText: "󰏌"
+                        iconSize: Style.font.caption
+                        tooltipText: Model.neutralizeInline(strings.t("action.open"), 40)
+                        horizontalPadding: Style.space(5)
+                        verticalPadding: Style.space(2)
+                        foreground: Commons.Color.popups.text
+                        onClicked: popup.openPathRequested(modelData.path)
+                      }
+                      Button {
+                        id: copyBtn
+                        iconText: "󰆏"
+                        iconSize: Style.font.caption
+                        tooltipText: Model.neutralizeInline(strings.t("action.copyPath"), 40)
+                        horizontalPadding: Style.space(5)
+                        verticalPadding: Style.space(2)
+                        foreground: Commons.Color.popups.text
+                        onClicked: popup.copyPathRequested(modelData.path)
+                      }
+                      Button {
+                        id: trashBtn
+                        visible: rowItem.canTrash
+                        iconText: "󰩹"
+                        iconSize: Style.font.caption
+                        tooltipText: Model.neutralizeInline(strings.t("action.trash"), 40)
+                        horizontalPadding: Style.space(5)
+                        verticalPadding: Style.space(2)
+                        foreground: Commons.Color.urgent
+                        accent: Commons.Color.urgent
+                        onClicked: popup._requestTrashConfirm(modelData)
+                      }
                     }
                   }
 
@@ -1061,7 +1155,10 @@ Item {
               bordered: true
               foreground: Commons.Color.urgent
               accent: Commons.Color.urgent
-              onClicked: popup.confirmEmptyTrash = true
+              onClicked: {
+                popup.pendingTrashItem = null
+                popup.confirmEmptyTrash = true
+              }
             }
           }
         }
@@ -1110,6 +1207,57 @@ Item {
                 popup.confirmEmptyTrash = false
                 popup.trashEmptyRequested()
               }
+            }
+          }
+        }
+
+        // Inline 2-click confirmation strip for Reclaim item Trash
+        Rectangle {
+          width: parent.width
+          visible: popup.pendingTrashItem !== null
+          radius: popup._cardRadius()
+          color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.14)
+          border.width: Style.spacing.hairline
+          border.color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.55)
+          implicitHeight: visible ? Style.space(36) : 0
+
+          RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: Style.space(10)
+            anchors.rightMargin: Style.space(8)
+            spacing: Style.space(6)
+
+            PlainText {
+              text: popup.pendingTrashItem
+                ? ("󰩹 " + strings.t("action.confirmTrash")
+                    .arg(popup.pendingTrashItem.name)
+                    .arg(Model.formatBytes(popup.pendingTrashItem.bytes, popup._numFmt)))
+                : ""
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              Layout.fillWidth: true
+              elide: Text.ElideMiddle
+            }
+            Button {
+              text: strings.t("action.cancel")
+              fontSize: Style.font.caption
+              horizontalPadding: Style.space(8)
+              verticalPadding: Style.space(3)
+              foreground: Commons.Color.popups.text
+              onClicked: popup.pendingTrashItem = null
+            }
+            Button {
+              text: strings.t("action.moveToTrash")
+              iconText: "󰩹"
+              fontSize: Style.font.caption
+              iconSize: Style.font.caption
+              horizontalPadding: Style.space(8)
+              verticalPadding: Style.space(3)
+              selected: true
+              foreground: Commons.Color.urgent
+              accent: Commons.Color.urgent
+              onClicked: popup._confirmPendingTrash()
             }
           }
         }
@@ -1298,18 +1446,21 @@ Item {
                     delegate: Rectangle {
                       id: rRow
                       required property var modelData
+                      readonly property bool isPendingTrash: popup.pendingTrashItem !== null && popup.pendingTrashItem.path === modelData.path
                       width: groupCol.width
                       height: Style.space(32)
                       radius: Math.max(1, popup._cardRadius() - 2)
-                      color: rMouse.containsMouse
-                        ? Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.06)
-                        : "transparent"
+                      color: isPendingTrash
+                        ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.14)
+                        : (rHover.hovered
+                          ? Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.06)
+                          : "transparent")
+                      border.width: isPendingTrash ? Style.spacing.hairline : 0
+                      border.color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.45)
 
-                      MouseArea {
-                        id: rMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        acceptedButtons: Qt.NoButton
+                      HoverHandler {
+                        id: rHover
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
                       }
 
                       RowLayout {
@@ -1388,7 +1539,7 @@ Item {
                           verticalPadding: Style.space(3)
                           foreground: Commons.Color.urgent
                           accent: Commons.Color.urgent
-                          onClicked: popup.trashMoveRequested(modelData.path, modelData.name, modelData.bytes)
+                          onClicked: popup._requestTrashConfirm(modelData)
                         }
                       }
                     }

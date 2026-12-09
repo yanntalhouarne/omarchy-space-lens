@@ -22,6 +22,8 @@
   "action.terminal": "Terminal",
   "action.copyPath": "Pfad kopieren",
   "action.trash": "Papierkorb",
+  "action.confirmTrash": "%1 (%2) in den Papierkorb legen?",
+  "action.moveToTrash": "In Papierkorb",
   "action.restore": "Wiederherstellen",
   "action.emptyTrash": "Papierkorb leeren",
   "action.confirmEmpty": "Alle Objekte im Papierkorb endgültig löschen?",

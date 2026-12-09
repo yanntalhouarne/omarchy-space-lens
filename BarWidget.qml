@@ -134,11 +134,17 @@ BarWidget {
     currentPath = clean
     scanError = ""
     scanning = true
-    _scanGen++
-    scanProc.requestGen = _scanGen
-    if (scanProc.running) scanProc.running = false
     var argv = ["python3", helperPath, "scan", clean]
     if (force) argv.push("--force")
+    if (scanProc.running) {
+      scanProc.requestGen = 0
+      scanProc.pendingCommand = argv
+      scanProc.running = false
+      return
+    }
+    _scanGen++
+    scanProc.pendingCommand = []
+    scanProc.requestGen = _scanGen
     scanProc.command = argv
     scanProc.running = true
   }
@@ -147,10 +153,17 @@ BarWidget {
     if (demoMode) return
     reclaimError = ""
     reclaiming = true
+    var argv = ["python3", helperPath, "reclaim", String(minLargeFileMB)]
+    if (reclaimProc.running) {
+      reclaimProc.requestGen = 0
+      reclaimProc.pendingCommand = argv
+      reclaimProc.running = false
+      return
+    }
     _reclaimGen++
+    reclaimProc.pendingCommand = []
     reclaimProc.requestGen = _reclaimGen
-    if (reclaimProc.running) reclaimProc.running = false
-    reclaimProc.command = ["python3", helperPath, "reclaim", String(minLargeFileMB)]
+    reclaimProc.command = argv
     reclaimProc.running = true
   }
 
@@ -162,9 +175,13 @@ BarWidget {
   }
 
   function openTab(tabName) {
+    var wasOpen = popupOpen
     activeTab = tabName
     _ensureInitialRoot()
-    if (!popupOpen) popupOpen = true
+    if (!wasOpen) {
+      popupOpen = true
+      return
+    }
     if (demoMode) return
     if (tabName === "lens" && (!scanData || scanData.path !== currentPath)) {
       runScan(currentPath, false)
@@ -219,11 +236,16 @@ BarWidget {
   }
 
   Component.onDestruction: {
+    scanProc.pendingCommand = []
+    scanProc.requestGen = 0
+    reclaimProc.pendingCommand = []
+    reclaimProc.requestGen = 0
     if (summaryProc.running) summaryProc.running = false
     if (scanProc.running) scanProc.running = false
     if (reclaimProc.running) reclaimProc.running = false
     if (drivesProc.running) drivesProc.running = false
     if (actionProc.running) actionProc.running = false
+    if (copyPathProc.running) copyPathProc.running = false
     if (udevProc.running) udevProc.running = false
   }
 
@@ -304,10 +326,11 @@ BarWidget {
   Process {
     id: scanProc
     property int requestGen: 0
+    property var pendingCommand: []
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        if (scanProc.requestGen !== root._scanGen) return
+        if (scanProc.requestGen === 0 || scanProc.requestGen !== root._scanGen) return
         root.scanning = false
         var parsed = Model.parseScanPayload(text)
         if (parsed.ok) {
@@ -320,7 +343,16 @@ BarWidget {
       }
     }
     onExited: function(code) {
-      if (scanProc.requestGen === root._scanGen && code !== 0 && root.scanning) {
+      if (pendingCommand.length > 0) {
+        var nextCmd = pendingCommand
+        pendingCommand = []
+        root._scanGen++
+        requestGen = root._scanGen
+        command = nextCmd
+        running = true
+        return
+      }
+      if (scanProc.requestGen !== 0 && scanProc.requestGen === root._scanGen && code !== 0 && root.scanning) {
         root.scanning = false
         root.scanError = "Helper exited with code " + code
       }
@@ -330,10 +362,11 @@ BarWidget {
   Process {
     id: reclaimProc
     property int requestGen: 0
+    property var pendingCommand: []
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        if (reclaimProc.requestGen !== root._reclaimGen) return
+        if (reclaimProc.requestGen === 0 || reclaimProc.requestGen !== root._reclaimGen) return
         root.reclaiming = false
         var parsed = Model.parseReclaimPayload(text)
         if (parsed.ok) {
@@ -345,7 +378,16 @@ BarWidget {
       }
     }
     onExited: function(code) {
-      if (reclaimProc.requestGen === root._reclaimGen && code !== 0 && root.reclaiming) {
+      if (pendingCommand.length > 0) {
+        var nextCmd = pendingCommand
+        pendingCommand = []
+        root._reclaimGen++
+        requestGen = root._reclaimGen
+        command = nextCmd
+        running = true
+        return
+      }
+      if (reclaimProc.requestGen !== 0 && reclaimProc.requestGen === root._reclaimGen && code !== 0 && root.reclaiming) {
         root.reclaiming = false
         root.reclaimError = "Helper exited with code " + code
       }

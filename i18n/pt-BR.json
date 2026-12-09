@@ -24,6 +24,8 @@
   "action.terminal": "Terminal",
   "action.copyPath": "Copiar caminho",
   "action.trash": "Lixeira",
+  "action.confirmTrash": "Mover %1 (%2) para a lixeira?",
+  "action.moveToTrash": "Mover para lixeira",
   "action.restore": "Restaurar",
   "action.emptyTrash": "Esvaziar lixeira",
   "action.confirmEmpty": "Excluir permanentemente todos os itens da lixeira?",
