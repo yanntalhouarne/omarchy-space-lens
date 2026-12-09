@@ -129,6 +129,120 @@ class SpaceHelperTest(unittest.TestCase):
             self.assertTrue(rst["ok"], rst)
             self.assertTrue(big_iso.exists())
 
+    def test_trash_empty_requires_gio_rejects_symlinks_and_surfaces_partial_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            xdg_data = home / ".local" / "share"
+            trash = xdg_data / "Trash"
+            files_dir = trash / "files"
+            info_dir = trash / "info"
+            victim = root / "victim"
+            victim.mkdir(parents=True)
+            precious = victim / "keep.txt"
+            precious.write_text("do not delete")
+
+            empty_bin = root / "empty-bin"
+            empty_bin.mkdir()
+            base_env = {
+                "HOME": str(home),
+                "XDG_DATA_HOME": str(xdg_data),
+                "XDG_CACHE_HOME": str(home / ".cache"),
+                "XDG_RUNTIME_DIR": str(root / "run"),
+            }
+            (root / "run").mkdir()
+
+            # 1. Missing gio must refuse instead of running a manual rmtree fallback
+            files_dir.mkdir(parents=True)
+            info_dir.mkdir(parents=True)
+            trashed = files_dir / "sample.bin"
+            trashed.write_bytes(b"a" * 4096)
+            no_gio_env = {**base_env, "PATH": str(empty_bin)}
+            _, res = run_helper(["trash-empty"], no_gio_env)
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["action"], "trash-empty")
+            self.assertIn("gio", res["error"].lower())
+            self.assertTrue(trashed.exists(), "file must remain untouched without gio")
+
+            # Helper stub bin directory for gio behavior checks
+            stub_bin = root / "stub-bin"
+            stub_bin.mkdir()
+            gio_stub = stub_bin / "gio"
+            stub_env = {**base_env, "PATH": str(stub_bin)}
+
+            # 2. Stub gio exiting 0 while deleting everything succeeds
+            gio_stub.write_text(
+                f"#!{sys.executable}\n"
+                "import os\n"
+                'root_tr = os.path.join(os.environ["XDG_DATA_HOME"], "Trash")\n'
+                'for sub in ("files", "info"):\n'
+                "    d = os.path.join(root_tr, sub)\n"
+                "    if os.path.isdir(d):\n"
+                "        for name in os.listdir(d):\n"
+                "            os.unlink(os.path.join(d, name))\n"
+            )
+            gio_stub.chmod(0o755)
+            _, ok_res = run_helper(["trash-empty"], stub_env)
+            self.assertTrue(ok_res["ok"], ok_res)
+            self.assertFalse(trashed.exists())
+
+            # 3. Partial cleanup (gio exits 0 but leaves an item) must report failure
+            leftover = files_dir / "stuck.bin"
+            leftover.write_bytes(b"b" * 2048)
+            gio_stub.write_text(f"#!{sys.executable}\nimport sys; sys.exit(0)\n")
+            gio_stub.chmod(0o755)
+            _, partial_res = run_helper(["trash-empty"], stub_env)
+            self.assertFalse(partial_res["ok"])
+            self.assertEqual(partial_res["action"], "trash-empty")
+            self.assertIn("1 item", partial_res["error"])
+
+            # 4. Non-zero gio exit must report failure with stderr
+            gio_stub.write_text(
+                f"#!{sys.executable}\n"
+                "import sys\n"
+                'sys.stderr.write("permission denied\\n")\n'
+                "sys.exit(1)\n"
+            )
+            gio_stub.chmod(0o755)
+            _, fail_res = run_helper(["trash-empty"], stub_env)
+            self.assertFalse(fail_res["ok"])
+            self.assertIn("permission denied", fail_res["error"])
+
+            # 5. Redirected Trash/files symlink must be refused before invoking gio
+            gio_stub.write_text(
+                f"#!{sys.executable}\n"
+                "import os\n"
+                'open(os.path.join(os.environ["HOME"], "gio_ran"), "w").write("1")\n'
+            )
+            gio_stub.chmod(0o755)
+            leftover.unlink()
+            files_dir.rmdir()
+            files_dir.symlink_to(victim)
+            _, sym_res = run_helper(["trash-empty"], stub_env)
+            self.assertFalse(sym_res["ok"])
+            self.assertIn("symlink", sym_res["error"].lower())
+            self.assertTrue(precious.exists(), "victim file outside Trash must be untouched")
+            self.assertFalse((home / "gio_ran").exists(), "gio must not run on symlinked Trash")
+
+            # Also verify trash-move refuses redirected Trash/files symlink
+            dl = home / "Downloads"
+            dl.mkdir(parents=True, exist_ok=True)
+            cand = dl / "note.txt"
+            cand.write_text("hi")
+            _, mv_sym = run_helper(["trash-move", str(cand)], stub_env)
+            self.assertFalse(mv_sym["ok"])
+            self.assertIn("symlink", mv_sym["error"].lower())
+
+            # 6. Redirected Trash/info symlink must also be refused
+            files_dir.unlink()
+            files_dir.mkdir()
+            info_dir.rmdir()
+            info_dir.symlink_to(victim)
+            _, info_sym = run_helper(["trash-empty"], stub_env)
+            self.assertFalse(info_sym["ok"])
+            self.assertIn("symlink", info_sym["error"].lower())
+            self.assertTrue(precious.exists())
+
     def test_drive_actions_reject_invalid_and_system_devices(self) -> None:
         for bad in ["; rm -rf /", "/etc/passwd", "/dev/../etc/shadow", "/dev/mapper/root"]:
             _, out = run_helper(["drive-eject", bad])

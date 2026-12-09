@@ -97,6 +97,32 @@ def trash_root() -> str:
     return os.path.join(base, "Trash")
 
 
+def verify_trash_dirs() -> tuple[bool, str]:
+    """Verify the user Trash directory hierarchy is real, owner-owned, and not symlink-redirected."""
+    tr = trash_root()
+    base = os.path.dirname(tr)
+    uid = os.getuid()
+    for label, path in (
+        ("data directory", base),
+        ("Trash directory", tr),
+        ("Trash/files", os.path.join(tr, "files")),
+        ("Trash/info", os.path.join(tr, "info")),
+    ):
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            return False, f"Cannot inspect {label}: {exc}"
+        if stat.S_ISLNK(st.st_mode):
+            return False, f"Refusing redirected {label} symlink"
+        if not stat.S_ISDIR(st.st_mode):
+            return False, f"{label} is not a directory"
+        if st.st_uid != uid:
+            return False, f"{label} is not owned by the current user"
+    return True, ""
+
+
 def cache_root() -> str:
     xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
     return xdg_cache if (xdg_cache and os.path.isabs(xdg_cache)) else os.path.join(home_dir(), ".cache")
@@ -525,6 +551,9 @@ def parse_trashinfo(info_path: str) -> tuple[str, str]:
 
 
 def collect_trash_quick() -> tuple[int, int]:
+    safe, _ = verify_trash_dirs()
+    if not safe:
+        return 0, 0
     tr = trash_root()
     files_dir = os.path.join(tr, "files")
     if not os.path.isdir(files_dir):
@@ -567,7 +596,8 @@ def cmd_reclaim(min_mb: int = 100, timeout_sec: float = 12.0) -> dict:
     tr = trash_root()
     tr_files = os.path.join(tr, "files")
     tr_info = os.path.join(tr, "info")
-    if os.path.isdir(tr_files):
+    trash_safe, _ = verify_trash_dirs()
+    if trash_safe and os.path.isdir(tr_files):
         try:
             with os.scandir(tr_files) as it:
                 for entry in it:
@@ -952,6 +982,10 @@ def cmd_trash_move(raw_path: str) -> dict:
     except OSError:
         sz = 0
 
+    safe, reason = verify_trash_dirs()
+    if not safe:
+        return {"ok": False, "action": "trash-move", "error": reason[:220]}
+
     before_names: set[str] = set()
     tr_files = os.path.join(trash_root(), "files")
     if os.path.isdir(tr_files):
@@ -989,7 +1023,11 @@ def cmd_trash_move(raw_path: str) -> dict:
         ts = time.strftime("%Y-%m-%dT%H:%M:%S")
         info_file = os.path.join(tr_info, dest_name + ".trashinfo")
         try:
-            with open(info_file, "w", encoding="utf-8") as f:
+            safe_after, reason_after = verify_trash_dirs()
+            if not safe_after:
+                return {"ok": False, "action": "trash-move", "error": reason_after[:220]}
+            fd = os.open(info_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(f"[Trash Info]\nPath={encoded_orig}\nDeletionDate={ts}\n")
             shutil.move(clean, os.path.join(tr_files, dest_name))
         except OSError as exc:
@@ -1025,11 +1063,17 @@ def cmd_trash_restore(trash_name: str) -> dict:
     if "/" in trash_name or "\x00" in trash_name or trash_name in {".", ".."}:
         return {"ok": False, "action": "trash-restore", "error": "Invalid Trash item name"}
 
+    safe, reason = verify_trash_dirs()
+    if not safe:
+        return {"ok": False, "action": "trash-restore", "error": reason[:220]}
+
     tr = trash_root()
     src = os.path.join(tr, "files", trash_name)
     info = os.path.join(tr, "info", trash_name + ".trashinfo")
     if not os.path.lexists(src):
         return {"ok": False, "action": "trash-restore", "error": "Trash item no longer exists"}
+    if os.path.islink(info):
+        return {"ok": False, "action": "trash-restore", "error": "Refusing symlinked .trashinfo metadata"}
 
     orig, _ = parse_trashinfo(info)
     if orig and not orig.startswith(home_dir() + "/"):
@@ -1061,7 +1105,7 @@ def cmd_trash_restore(trash_name: str) -> dict:
     try:
         os.makedirs(os.path.dirname(clean_orig), exist_ok=True)
         shutil.move(src, clean_orig)
-        if os.path.exists(info):
+        if os.path.lexists(info) and not os.path.islink(info):
             os.unlink(info)
     except OSError as exc:
         return {"ok": False, "action": "trash-restore", "error": str(exc)[:220]}
@@ -1071,40 +1115,61 @@ def cmd_trash_restore(trash_name: str) -> dict:
 
 
 def cmd_trash_empty() -> dict:
+    safe, reason = verify_trash_dirs()
+    if not safe:
+        return {"ok": False, "action": "trash-empty", "error": reason[:220]}
+
+    gio_bin = shutil.which("gio")
+    if not gio_bin:
+        return {
+            "ok": False,
+            "action": "trash-empty",
+            "error": "gio is required to empty Trash safely",
+        }
+
     _, before_bytes = collect_trash_quick()
-    if shutil.which("gio"):
-        try:
-            proc = subprocess.run(
-                ["gio", "trash", "--empty"],
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=False,
-            )
-            if proc.returncode != 0:
-                err = (proc.stderr or proc.stdout or "Failed to empty Trash").strip()
-                return {"ok": False, "action": "trash-empty", "error": err[:220]}
-        except (OSError, subprocess.SubprocessError) as exc:
-            return {"ok": False, "action": "trash-empty", "error": str(exc)[:220]}
-    else:
-        tr = trash_root()
-        for sub in ("files", "info"):
-            sdir = os.path.join(tr, sub)
-            if not os.path.isdir(sdir):
-                continue
-            try:
-                for entry in os.scandir(sdir):
-                    try:
-                        if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
-                            os.unlink(entry.path)
-                        else:
-                            shutil.rmtree(entry.path)
-                    except OSError:
-                        pass
-            except OSError:
-                pass
+    try:
+        proc = subprocess.run(
+            [gio_bin, "trash", "--empty"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        clear_scan_caches()
+        _, after_bytes = collect_trash_quick()
+        return {
+            "ok": False,
+            "action": "trash-empty",
+            "error": str(exc)[:220],
+            "freedBytes": max(0, before_bytes - after_bytes),
+        }
+
     clear_scan_caches()
-    return {"ok": True, "action": "trash-empty", "message": "Trash emptied", "freedBytes": before_bytes}
+    after_count, after_bytes = collect_trash_quick()
+    freed_bytes = max(0, before_bytes - after_bytes)
+
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "Failed to empty Trash").strip()
+        if after_count > 0 and freed_bytes > 0:
+            err = f"Partially emptied Trash ({after_count} item(s) remain): {err}"
+        return {
+            "ok": False,
+            "action": "trash-empty",
+            "error": err[:220],
+            "freedBytes": freed_bytes,
+        }
+
+    if after_count > 0:
+        return {
+            "ok": False,
+            "action": "trash-empty",
+            "error": f"Trash could not be fully emptied ({after_count} item(s) remain)",
+            "freedBytes": freed_bytes,
+        }
+
+    return {"ok": True, "action": "trash-empty", "message": "Trash emptied", "freedBytes": freed_bytes}
 
 
 def validate_device_arg(dev: str) -> str | None:

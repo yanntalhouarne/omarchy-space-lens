@@ -376,6 +376,12 @@ BarWidget {
           var errMsg = strings.t("toast.error").arg(res.error || "error")
           root._showToast(errMsg, true, "", "")
           root._sendNotification(errMsg)
+          if (res.action === "trash-empty" || res.action === "trash-move" || res.action === "trash-restore") {
+            root.reclaimData = null
+            root.refreshSummary()
+            if (root.activeTab === "reclaim") root.runReclaim()
+            else if (root.activeTab === "lens") root.runScan(root.currentPath, true)
+          }
           return
         }
         var msg = res.message
